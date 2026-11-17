@@ -341,9 +341,26 @@ end
 -- suppress our channel's traffic from the chat UI entirely (join/leave/notice/text);
 -- also avoids Blizzard's HistoryKeeper building up permanent per-sender entries
 -- on a channel with many unique senders
+-- matched on any one of three args, each independently secret-guarded: a
+-- secret channelBaseName alone used to make the filter give up and let our
+-- traffic through to General
 local function wideChatFilter(self, event, text, playerName, languageName, channelName, playerName2, specialFlags, zoneChannelID, channelIndex, channelBaseName, ...)
-	if channelBaseName and not isSecret(channelBaseName) and strupper(channelBaseName) == strupper(wideChannelName) then
+	local wideUpper = strupper(wideChannelName)
+	if not isSecret(channelBaseName) and type(channelBaseName) == "string" and strupper(channelBaseName) == wideUpper then
 		return true
+	end
+	-- "7. NauticusSync119"
+	if not isSecret(channelName) and type(channelName) == "string" then
+		local upper = strupper(channelName)
+		if upper == wideUpper or strsub(upper, -(strlen(wideUpper) + 2)) == ". "..wideUpper then
+			return true
+		end
+	end
+	if not isSecret(channelIndex) and type(channelIndex) == "number" and channelIndex > 0 then
+		local ourId = GetChannelName(wideChannelName)
+		if ourId and ourId > 0 and channelIndex == ourId then
+			return true
+		end
 	end
 	return false
 end
@@ -394,6 +411,9 @@ end
 -- regardless of join order. wideReshuffleWatcher (below) re-runs this any time
 -- another channel joins later in the session (e.g. Trade on entering a city),
 -- so we stay at the end even then.
+local lastWideSwapTime = 0
+local WIDE_SWAP_SEND_COOLDOWN = 5 -- seconds
+
 local function moveWideChannelToEnd()
 	local ourId = GetChannelName(wideChannelName)
 	if not ourId or ourId == 0 then return end
@@ -411,9 +431,13 @@ local function moveWideChannelToEnd()
 	while ourId < highestId do
 		C_ChatInfo.SwapChatChannelsByChannelIndex(ourId, ourId + 1)
 		ourId = ourId + 1
+		lastWideSwapTime = GetTime()
 	end
 
 	wideChannelId = GetChannelName(wideChannelName)
+	-- previously only done once at join; re-hide on every pass so a later
+	-- shuffle/rejoin that puts the channel back on a chat tab doesn't stick
+	hideWideChannelFromChatFrames()
 	if startId ~= ourId then
 		NauticusClassic:DebugMessage(format("wide channel shuffled %d -> %d (highest seen: %d)", startId, wideChannelId or -1, highestId))
 	end
@@ -527,6 +551,16 @@ local function drainWideQueue()
 	if not currentId or currentId == 0 then
 		wideChannelId = nil
 		NauticusClassic:JoinWideChannel()
+		return
+	end
+	-- a swap may not be reflected in GetChannelName straight away, so the id
+	-- above can still point at whatever channel we just swapped with -- that
+	-- put our payload in a real channel. Hold off briefly after any swap, and
+	-- confirm the slot maps back to our channel's name before sending to it.
+	if GetTime() - lastWideSwapTime < WIDE_SWAP_SEND_COOLDOWN then return end
+	local _, slotName = GetChannelName(currentId)
+	if isSecret(slotName) or type(slotName) ~= "string" or strupper(slotName) ~= strupper(wideChannelName) then
+		NauticusClassic:DebugMessage("wide send skipped: slot "..currentId.." is "..tostring(not isSecret(slotName) and slotName or "?"))
 		return
 	end
 	wideChannelId = currentId
