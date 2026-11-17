@@ -308,6 +308,22 @@ local wideShadowbanned = {}
 local WIDE_SHADOWBAN_THRESHOLD = 200 -- messages from one sender before we stop listening to them
 local WIDE_THROTTLE_RESET_INTERVAL = 600 -- seconds
 
+-- name -> GetTime() last heard on WIDE; session-only by design (resets on reload/login).
+-- Only counts users whose addon actually sent something, so it undercounts quiet clients.
+local wideSeenUsers = {}
+local WIDE_RECENT_WINDOW = 600 -- seconds
+
+function NauticusClassic:GetWideUserCounts()
+	local total, recent, now = 0, 0, GetTime()
+	for _, lastSeen in pairs(wideSeenUsers) do
+		total = total + 1
+		if now - lastSeen <= WIDE_RECENT_WINDOW then
+			recent = recent + 1
+		end
+	end
+	return total, recent
+end
+
 local function wideThrottleCheck(sender)
 	if wideShadowbanned[sender] then return true; end
 	widePlayerThrottle[sender] = (widePlayerThrottle[sender] or 0) + 1
@@ -602,11 +618,26 @@ wideChannelWatcher:SetScript("OnEvent", function(_, _, text, sender, _, _, _, _,
 	local senderName = strsplit("-", sender) -- strip realm suffix
 	if senderName == UnitName("player") then return end
 	if wideThrottleCheck(senderName) then return end
+	wideSeenUsers[senderName] = GetTime()
 
 	local msg = strsub(text, strlen(WIDE_TAG) + 1)
 	NauticusClassic:DebugMessage("wide received sender: "..senderName.." ; length: "..strlen(msg))
 	ProcessMessage(msg, "WIDE", senderName)
 end)
+
+SLASH_NAUTUSERS1 = "/nautusers"
+SlashCmdList["NAUTUSERS"] = function()
+	local total, recent = NauticusClassic:GetWideUserCounts()
+	local now, names = GetTime(), {}
+	for name, lastSeen in pairs(wideSeenUsers) do
+		tinsert(names, format("%s (%s ago)", name, SecondsToTime(math.max(1, now - lastSeen))))
+	end
+	table.sort(names)
+	print("|cff33ff99[Nauticus]|r "..format(L["Addon users seen: %d (%d in last 10 min)"], total, recent))
+	if #names > 0 then
+		print("|cff33ff99[Nauticus]|r "..table.concat(names, ", "))
+	end
+end
 
 SLASH_NAUTWIDE1 = "/nautwide"
 SlashCmdList["NAUTWIDE"] = function()

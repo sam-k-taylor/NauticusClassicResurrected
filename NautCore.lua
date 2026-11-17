@@ -1554,8 +1554,15 @@ function NauticusClassic:SetKnownCycle(transport, since, boots, swaps)
 		self.db.global.knownCycles[transport] = knownCycle
 	end
 	knownCycle.since, knownCycle.boots, knownCycle.swaps = GetTime()-since, boots, swaps
+	-- wall-clock, unlike `since` (GetTime()-based, rebased on reboot), so it can be shown as a date
+	knownCycle.synced = time()
 	self.db.global.uptime = GetTime()
 	self.db.global.timestamp = time()
+end
+
+function NauticusClassic:GetLastSync(transport)
+	local knownCycle = self.db.global.knownCycles[transport]
+	return knownCycle and knownCycle.synced
 end
 
 function NauticusClassic:HasKnownCycle(transport)

@@ -196,6 +196,14 @@ function NauticusClassic:ShowTooltip(transit)
 				:Font(nil, nil, nil, NUMBER_FONT, 14, nil)
 		end
 
+		-- nil for cycles saved before this field existed, until the next sync overwrites them
+		local synced = self:GetLastSync(transit)
+		if synced then
+			tablet:AddLine(L["Last sync"]..":", date("%Y-%m-%d %H:%M", synced), false, 10)
+				:Color(0.75, 0.75, 0.75, 1, 0.75, 0.75, 0.75, 1)
+				:Font(nil, 11, nil, nil, 11, nil)
+		end
+
 		if (self.debug and not IsShiftKeyDown()) or (not self.debug and IsShiftKeyDown()) then
 			tablet:AddLine("Metadata")
 				:Color(0.75, 0.75, 0.75, 1)
@@ -363,6 +371,10 @@ function dataobj:OnEnter()
 	if NauticusClassic.update_available then
 		AddNewVersionLine()
 	end
+
+	tablet:AddLine(format(L["Addon users seen: %d (%d in last 10 min)"], NauticusClassic:GetWideUserCounts()), nil, true)
+		:Color(0.75, 0.75, 0.75, 1)
+		:Font(nil, 11, nil)
 
 	tablet:AddLine(L["Hint: Click to cycle transport."], nil, true)
 		:Color(0, 1, 0, 1)
