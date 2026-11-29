@@ -625,20 +625,6 @@ wideChannelWatcher:SetScript("OnEvent", function(_, _, text, sender, _, _, _, _,
 	ProcessMessage(msg, "WIDE", senderName)
 end)
 
-SLASH_NAUTUSERS1 = "/nautusers"
-SlashCmdList["NAUTUSERS"] = function()
-	local total, recent = NauticusClassic:GetWideUserCounts()
-	local now, names = GetTime(), {}
-	for name, lastSeen in pairs(wideSeenUsers) do
-		tinsert(names, format("%s (%s ago)", name, SecondsToTime(math.max(1, now - lastSeen))))
-	end
-	table.sort(names)
-	print("|cff33ff99[Nauticus]|r "..format(L["Addon users seen: %d (%d in last 10 min)"], total, recent))
-	if #names > 0 then
-		print("|cff33ff99[Nauticus]|r "..table.concat(names, ", "))
-	end
-end
-
 SLASH_NAUTWIDE1 = "/nautwide"
 SlashCmdList["NAUTWIDE"] = function()
 	print(format("|cff33ff99[NauticusWide]|r channel=%s ; id=%s ; queued=%d ; oldest_age=%s",
