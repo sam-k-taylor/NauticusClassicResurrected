@@ -23,6 +23,15 @@ local function isSecret(v)
 	return issecretvalue ~= nil and issecretvalue(v)
 end
 
+-- /nautwide diagnostics; declared up here so the request/send path above the
+-- WIDE section can count into it too
+local wideStats = {
+	updateChannel = 0, doRequestWide = 0, sendMsgWide = 0, sendMsgBlocked = 0,
+	enqueued = 0, expired = 0, skipDungeon = 0, skipThrottle = 0,
+	sent = 0, sendFail = 0, skipCooldown = 0, skipSlot = 0,
+	rxSlot = 0, rxBaseSecret = 0, rxOurChannel = 0, rxSecret = 0, rxBadTag = 0, rxSelf = 0, rxThrottled = 0, rxOk = 0,
+}
+
 local requests = {
 	["ALL"] = nil,
 	["RAID"] = nil,
@@ -58,6 +67,10 @@ function NauticusClassic:DoRequest(wait, distribution)
 	if wait and wait > 0 then
 		requests[distribution] = self:ScheduleTimer("DoRequest", wait, 0, distribution)
 		return
+	end
+	if distribution == "WIDE" then
+		wideStats.doRequestWide = wideStats.doRequestWide + 1
+		wideStats.lastWideReq = format("list=%s ver=%s", tostring(next(requestLists.WIDE) ~= nil), tostring(requestVersions.WIDE))
 	end
 
 	if next(requestLists[distribution]) then
@@ -215,6 +228,10 @@ function NauticusClassic:RequestTransport(t, distribution)
 end
 
 function NauticusClassic:SendMessage(msg, distribution)
+	if distribution == "WIDE" then
+		wideStats.sendMsgWide = wideStats.sendMsgWide + 1
+		if self.comm_disable or self:InDungeon() then wideStats.sendMsgBlocked = wideStats.sendMsgBlocked + 1 end
+	end
 	if not self.comm_disable and not self:InDungeon() then
 		self:DebugMessage("sending msg dist: "..distribution.." ; length: "..strlen(msg))
 		if distribution == "ALL" then
@@ -312,6 +329,7 @@ local WIDE_THROTTLE_RESET_INTERVAL = 600 -- seconds
 -- Only counts users whose addon actually sent something, so it undercounts quiet clients.
 local wideSeenUsers = {}
 local WIDE_RECENT_WINDOW = 600 -- seconds
+
 
 function NauticusClassic:GetWideUserCounts()
 	local total, recent, now = 0, 0, GetTime()
@@ -544,18 +562,23 @@ end)
 
 function NauticusClassic:EnqueueWideMessage(msg)
 	table.insert(wideQueue, { WIDE_TAG..msg, GetServerTime() })
+	wideStats.enqueued = wideStats.enqueued + 1
 end
 
 local function trimStaleWideMessages()
 	local now = GetServerTime()
 	while #wideQueue > 0 and (now - wideQueue[1][2]) >= WIDE_QUEUE_MAX_AGE do
 		table.remove(wideQueue, 1)
+		wideStats.expired = wideStats.expired + 1
 	end
 end
 
 local function drainWideQueue()
 	trimStaleWideMessages()
-	if NauticusClassic:InDungeon() then return end -- anything queued just ages out
+	if NauticusClassic:InDungeon() then -- anything queued just ages out
+		if #wideQueue > 0 then wideStats.skipDungeon = wideStats.skipDungeon + 1 end
+		return
+	end
 	if #wideQueue == 0 then return; end
 
 	-- re-resolve the channel id on every attempt rather than trusting the cached
@@ -573,9 +596,19 @@ local function drainWideQueue()
 	-- above can still point at whatever channel we just swapped with -- that
 	-- put our payload in a real channel. Hold off briefly after any swap, and
 	-- confirm the slot maps back to our channel's name before sending to it.
-	if GetTime() - lastWideSwapTime < WIDE_SWAP_SEND_COOLDOWN then return end
+	if GetTime() - lastWideSwapTime < WIDE_SWAP_SEND_COOLDOWN then
+		wideStats.skipCooldown = wideStats.skipCooldown + 1
+		return
+	end
+	-- Forever's GetChannelName(id) gives back no usable name for our slot
+	-- (confirmed live), so it can't be compared; fall back to trusting the by-name
+	-- id lookup above, as before this check existed; the swap cooldown still
+	-- covers the renumbering window. Refusing instead silently blocked every WIDE
+	-- send there. Only a readable name that doesn't match blocks the send.
 	local _, slotName = GetChannelName(currentId)
-	if isSecret(slotName) or type(slotName) ~= "string" or strupper(slotName) ~= strupper(wideChannelName) then
+	if not isSecret(slotName) and type(slotName) == "string" and strupper(slotName) ~= strupper(wideChannelName) then
+		wideStats.skipSlot = wideStats.skipSlot + 1
+		wideStats.lastSkipSlot = currentId.."="..slotName
 		NauticusClassic:DebugMessage("wide send skipped: slot "..currentId.." is "..tostring(not isSecret(slotName) and slotName or "?"))
 		return
 	end
@@ -586,13 +619,19 @@ local function drainWideQueue()
 	if CTL then
 		local cost = strlen(text) + (CTL.MSG_OVERHEAD or 40)
 		if CTL.bQueueing or cost >= CTL:UpdateAvail() then
+			wideStats.skipThrottle = wideStats.skipThrottle + 1
+			wideStats.lastThrottle = format("%s/%.0f<%d", tostring(CTL.bQueueing), CTL:UpdateAvail(), cost)
 			return -- try again on the next hardware event
 		end
 	end
 
-	local ok = pcall(C_ChatInfo.SendChatMessage, text, "CHANNEL", nil, wideChannelId)
+	local ok, err = pcall(C_ChatInfo.SendChatMessage, text, "CHANNEL", nil, wideChannelId)
 	if ok then
+		wideStats.sent = wideStats.sent + 1
 		table.remove(wideQueue, 1)
+	else
+		wideStats.sendFail = wideStats.sendFail + 1
+		wideStats.lastSendErr = tostring(err)
 	end
 end
 
@@ -608,16 +647,41 @@ wideInputFrame:SetPropagateKeyboardInput(true)
 
 local wideChannelWatcher = CreateFrame("Frame")
 wideChannelWatcher:RegisterEvent("CHAT_MSG_CHANNEL")
-wideChannelWatcher:SetScript("OnEvent", function(_, _, text, sender, _, _, _, _, _, _, channelBaseName)
-	if isSecret(text) or isSecret(sender) or isSecret(channelBaseName) then return end
+wideChannelWatcher:SetScript("OnEvent", function(_, _, text, sender, _, channelName, _, _, _, channelIndex, channelBaseName)
+	-- diagnostic: anything arriving on our slot number, whatever name it claims
+	if not isSecret(channelIndex) and channelIndex and channelIndex == GetChannelName(wideChannelName) then
+		wideStats.rxSlot = wideStats.rxSlot + 1
+		wideStats.lastSlotEvent = format("name=%s base=%s",
+			isSecret(channelName) and "<secret>" or tostring(channelName),
+			isSecret(channelBaseName) and "<secret>" or tostring(channelBaseName))
+	end
+	if isSecret(channelBaseName) then
+		wideStats.rxBaseSecret = wideStats.rxBaseSecret + 1
+		return
+	end
 	-- only our hidden channel: otherwise anyone without the addon could type
 	-- protocol messages into General/Trade and every addon user would act on them
 	if not channelBaseName or strupper(channelBaseName) ~= strupper(wideChannelName) then return end
-	if strsub(text, 1, strlen(WIDE_TAG)) ~= WIDE_TAG then return end -- not ours / different protocol version
+	wideStats.rxOurChannel = wideStats.rxOurChannel + 1
+	if isSecret(text) or isSecret(sender) then
+		wideStats.rxSecret = wideStats.rxSecret + 1
+		return
+	end
+	if strsub(text, 1, strlen(WIDE_TAG)) ~= WIDE_TAG then -- not ours / different protocol version
+		wideStats.rxBadTag = wideStats.rxBadTag + 1
+		return
+	end
 
 	local senderName = strsplit("-", sender) -- strip realm suffix
-	if senderName == UnitName("player") then return end
-	if wideThrottleCheck(senderName) then return end
+	if senderName == UnitName("player") then
+		wideStats.rxSelf = wideStats.rxSelf + 1
+		return
+	end
+	if wideThrottleCheck(senderName) then
+		wideStats.rxThrottled = wideStats.rxThrottled + 1
+		return
+	end
+	wideStats.rxOk = wideStats.rxOk + 1
 	wideSeenUsers[senderName] = GetTime()
 
 	local msg = strsub(text, strlen(WIDE_TAG) + 1)
@@ -630,6 +694,16 @@ SlashCmdList["NAUTWIDE"] = function()
 	print(format("|cff33ff99[NauticusWide]|r channel=%s ; id=%s ; queued=%d ; oldest_age=%s",
 		wideChannelName, tostring(wideChannelId), #wideQueue,
 		#wideQueue > 0 and tostring(GetServerTime() - wideQueue[1][2]).."s" or "n/a"))
+	local st = wideStats
+	print(format("|cff33ff99[NauticusWide]|r req: updateChannel=%d doRequestWide=%d lastWideReq=%s sendMsgWide=%d blocked=%d",
+		st.updateChannel, st.doRequestWide, tostring(st.lastWideReq), st.sendMsgWide, st.sendMsgBlocked))
+	print(format("|cff33ff99[NauticusWide]|r q: enqueued=%d expired=%d skipDungeon=%d skipThrottle=%d lastThrottle=%s",
+		st.enqueued, st.expired, st.skipDungeon, st.skipThrottle, tostring(st.lastThrottle)))
+	print(format("|cff33ff99[NauticusWide]|r tx: sent=%d fail=%d skipCooldown=%d skipSlot=%d lastSkipSlot=%s lastErr=%s",
+		st.sent, st.sendFail, st.skipCooldown, st.skipSlot, tostring(st.lastSkipSlot), tostring(st.lastSendErr)))
+	print(format("|cff33ff99[NauticusWide]|r rx slot: count=%d last=%s", st.rxSlot, tostring(st.lastSlotEvent)))
+	print(format("|cff33ff99[NauticusWide]|r rx: baseSecret=%d ourChannel=%d secret=%d badTag=%d self=%d throttled=%d ok=%d",
+		st.rxBaseSecret, st.rxOurChannel, st.rxSecret, st.rxBadTag, st.rxSelf, st.rxThrottled, st.rxOk))
 end
 
 -- sender -> the newer-than-ours version they claimed this session
@@ -863,6 +937,7 @@ function NauticusClassic:UpdateChannel(wait)
 		updateChannel = self:ScheduleTimer("UpdateChannel", wait)
 		return
 	end
+	wideStats.updateChannel = wideStats.updateChannel + 1
 
 	--[===[@debug@
 	if self.debug then
