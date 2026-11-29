@@ -1437,8 +1437,12 @@ function NauticusClassic:InitialiseConfig()
 		texture_name = ARTWORK_PATH.."MapIcon_"..data.ship_type
 		data.texture_name = texture_name
 
-		frame = CreateFrame("Button", "NauticusClassicMiniIcon", Minimap)
+		-- Unnamed plain Frame, not a named Button: minimap-button collectors
+		-- (e.g. OneForAll) scan Minimap:GetChildren() for named Buttons and
+		-- were sweeping these transport pins into their drawer.
+		frame = CreateFrame("Frame", nil, Minimap)
 		data.minimap_icon = frame
+		frame:EnableMouse(true)
 		frame:SetSize(miniIconSize, miniIconSize)
 		texture = frame:CreateTexture(nil, "ARTWORK")
 		frame.texture = texture

@@ -53,3 +53,6 @@ forever-bug-report.txt
 # shipped code's short "why" comments. Deliberately never committed (see
 # its own header) -- keep this ignored even if the file is later renamed.
 DEVHISTORY.md
+
+# Local-only video/map tooling and renders (large binaries)
+video/
