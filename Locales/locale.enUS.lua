@@ -18,6 +18,7 @@ L["minibutton"] = true
 L["autoselect"] = true
 L["alarm"] = true
 L["arrivalding"] = true
+L["dockframe"] = true
 L["channel"] = true
 
 -- options
@@ -47,6 +48,9 @@ L["Alarm delay"] = true
 L["Change the alarm delay (in seconds)."] = true
 L["Arrival sound"] = true
 L["Play a sound when a tracked transport arrives at a platform you're standing near."] = true
+L["Dock countdown"] = true
+L["Show a countdown to arrival when you're standing near a dock. Move it with Edit Mode."] = true
+L["Show when near a dock"] = true
 L["Mini-Map button"] = true
 L["Toggle the Mini-Map button."] = true
 L["Broadcast channel"] = true

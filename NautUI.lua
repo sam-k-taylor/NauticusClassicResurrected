@@ -444,6 +444,230 @@ function dataobj:OnClick(button)
 	end
 end
 
+-- Dock countdown frame...
+-- Positioned through Blizzard's Edit Mode (both Era and Forever ship
+-- Blizzard_EditMode and fire EditMode.Enter/Exit via EventRegistry), but not
+-- registered as a real Edit Mode system: that layout API is Blizzard-internal,
+-- so the position lives in our own profile instead of the Edit Mode layout.
+local DOCK_FRAME_PADDING = 8
+local DOCK_LINE_HEIGHT = 16
+local DOCK_COLUMN_GAP = 16
+local DOCK_MAX_LINES = 4
+local DOCK_CLICK_SLOP = 5 -- cursor travel (px) still counted as a click rather than a drag
+
+local dockFrame, dockSettings
+local dockLines = {}
+local inEditMode = false
+
+local function DockFrame_ApplyPosition()
+	local pos = NauticusClassic.db.profile.dockFrame
+	dockFrame:ClearAllPoints()
+	dockFrame:SetPoint(pos.point, UIParent, pos.relPoint, pos.x, pos.y)
+end
+
+local function DockFrame_SavePosition()
+	local point, _, relPoint, x, y = dockFrame:GetPoint(1)
+	local pos = NauticusClassic.db.profile.dockFrame
+	pos.point, pos.relPoint, pos.x, pos.y = point, relPoint, x, y
+end
+
+local function DockFrame_GetLine(i)
+	local line = dockLines[i]
+	if not line then
+		line = {}
+		line.left = dockFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		line.left:SetJustifyH("LEFT")
+		line.left:SetPoint("TOPLEFT", dockFrame, "TOPLEFT", DOCK_FRAME_PADDING, -DOCK_FRAME_PADDING - (i-1) * DOCK_LINE_HEIGHT)
+		line.right = dockFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		line.right:SetJustifyH("RIGHT")
+		line.right:SetPoint("TOPRIGHT", dockFrame, "TOPRIGHT", -DOCK_FRAME_PADDING, -DOCK_FRAME_PADDING - (i-1) * DOCK_LINE_HEIGHT)
+		dockLines[i] = line
+	end
+	return line
+end
+
+local function DockFrame_FormatTime(entry)
+	if not entry.time then
+		return GREY..L["Not Available"]
+	end
+	local text = NauticusClassic:GetFormattedTime(entry.time) or "--"
+	if entry.docked then
+		return L["Departure"]..": "..(30 < entry.time and YELLOW or RED)..text
+	end
+	return L["Arrival"]..": "..GREEN..text
+end
+
+local function DockSettings_Toggle()
+	if dockSettings:IsShown() then
+		dockSettings:Hide()
+	else
+		dockSettings.check:SetChecked(NauticusClassic.db.profile.dockFrame.enabled)
+		dockSettings:Show()
+	end
+end
+
+local function DockFrame_SetEditMode(active)
+	inEditMode = active
+	dockFrame:EnableMouse(active)
+	if active then
+		dockFrame.selection:Show()
+		dockFrame.editLabel:Show()
+	else
+		dockFrame.selection:Hide()
+		dockFrame.editLabel:Hide()
+		dockSettings:Hide()
+	end
+	NauticusClassic:UpdateDockFrame()
+end
+
+function NauticusClassic:InitDockFrame()
+	if dockFrame then return; end
+
+	dockFrame = CreateFrame("Frame", nil, UIParent)
+	dockFrame:SetFrameStrata("MEDIUM")
+	dockFrame:SetSize(200, DOCK_LINE_HEIGHT + 2 * DOCK_FRAME_PADDING)
+	dockFrame:SetClampedToScreen(true)
+	dockFrame:SetMovable(true)
+	dockFrame:EnableMouse(false) -- only in Edit Mode, so it never eats clicks meant for the world
+	dockFrame:RegisterForDrag("LeftButton")
+	dockFrame:Hide()
+
+	local bg = dockFrame:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(0, 0, 0, 0.6)
+
+	-- the blue wash Edit Mode puts over Blizzard's own movable frames
+	dockFrame.selection = dockFrame:CreateTexture(nil, "BORDER")
+	dockFrame.selection:SetAllPoints()
+	dockFrame.selection:SetColorTexture(0.25, 0.6, 1, 0.35)
+	dockFrame.selection:Hide()
+
+	dockFrame.editLabel = dockFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	dockFrame.editLabel:SetPoint("BOTTOM", dockFrame, "TOP", 0, 2)
+	dockFrame.editLabel:SetText(self.title or "NauticusClassic")
+	dockFrame.editLabel:Hide()
+
+	dockFrame:SetScript("OnDragStart", function(frame)
+		frame:StartMoving()
+	end)
+	dockFrame:SetScript("OnDragStop", function(frame)
+		frame:StopMovingOrSizing()
+		DockFrame_SavePosition()
+	end)
+	-- OnDragStart/OnDragStop vs OnMouseUp ordering isn't something to rely on,
+	-- so a click is decided purely by how far the cursor travelled
+	dockFrame:SetScript("OnMouseDown", function(frame, button)
+		if button == "LeftButton" then
+			frame.downX, frame.downY = GetCursorPosition()
+		end
+	end)
+	dockFrame:SetScript("OnMouseUp", function(frame, button)
+		if button ~= "LeftButton" or not frame.downX then return; end
+		local x, y = GetCursorPosition()
+		local scale = frame:GetEffectiveScale()
+		if math.abs(x - frame.downX) / scale < DOCK_CLICK_SLOP and math.abs(y - frame.downY) / scale < DOCK_CLICK_SLOP then
+			DockSettings_Toggle()
+		end
+		frame.downX, frame.downY = nil, nil
+	end)
+
+	-- built from plain textures rather than UICheckButtonTemplate, which hasn't
+	-- been checked against both clients' FrameXML
+	dockSettings = CreateFrame("Frame", nil, dockFrame)
+	dockSettings:SetFrameStrata("DIALOG")
+	dockSettings:SetSize(190, 40)
+	dockSettings:SetPoint("TOP", dockFrame, "BOTTOM", 0, -4)
+	dockSettings:EnableMouse(true)
+	dockSettings:Hide()
+
+	local sbg = dockSettings:CreateTexture(nil, "BACKGROUND")
+	sbg:SetAllPoints()
+	sbg:SetColorTexture(0.05, 0.05, 0.05, 0.9)
+
+	local check = CreateFrame("CheckButton", nil, dockSettings)
+	check:SetSize(26, 26)
+	check:SetPoint("LEFT", dockSettings, "LEFT", 8, 0)
+	check:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
+	check:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
+	check:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
+	check:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
+	check:SetScript("OnClick", function(button)
+		NauticusClassic:SetDockFrameEnabled(button:GetChecked() and true or false)
+	end)
+	dockSettings.check = check
+
+	local checkLabel = dockSettings:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	checkLabel:SetPoint("LEFT", check, "RIGHT", 4, 0)
+	checkLabel:SetText(L["Show when near a dock"])
+	dockSettings:SetWidth(math.max(190, 8 + 26 + 4 + checkLabel:GetStringWidth() + 12))
+
+	DockFrame_ApplyPosition()
+
+	if EventRegistry and EventRegistry.RegisterCallback then
+		EventRegistry:RegisterCallback("EditMode.Enter", function() DockFrame_SetEditMode(true) end, dockFrame)
+		EventRegistry:RegisterCallback("EditMode.Exit", function() DockFrame_SetEditMode(false) end, dockFrame)
+	end
+	if EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive() then
+		DockFrame_SetEditMode(true)
+	end
+end
+
+function NauticusClassic:SetDockFrameEnabled(enabled)
+	self.db.profile.dockFrame.enabled = enabled
+	if dockSettings then
+		dockSettings.check:SetChecked(enabled)
+	end
+	LibStub("AceConfigRegistry-3.0"):NotifyChange("NauticusClassic")
+	self:UpdateDockFrame()
+end
+
+function NauticusClassic:UpdateDockFrame()
+	if not dockFrame then return; end
+
+	local enabled = self.db.profile.dockFrame.enabled
+	if not enabled and not inEditMode then
+		dockFrame:Hide()
+		return
+	end
+
+	local entries = self:GetNearbyDockTimes()
+	local count = math.min(#entries, DOCK_MAX_LINES)
+
+	if 0 == count and not inEditMode then
+		dockFrame:Hide()
+		return
+	end
+
+	local leftWidth, rightWidth = 0, 0
+	for i = 1, math.max(count, 1) do
+		local line = DockFrame_GetLine(i)
+		if 0 == count then
+			-- Edit Mode with no dock in range: a placeholder so there's something to grab
+			line.left:SetText(L["Dock countdown"])
+			line.right:SetText(L["Arrival"]..": "..GREEN.."1m 23s")
+		else
+			local entry = entries[i]
+			line.left:SetText(transports[entry.transit].name)
+			line.right:SetText(DockFrame_FormatTime(entry))
+		end
+		line.left:Show()
+		line.right:Show()
+		leftWidth = math.max(leftWidth, line.left:GetStringWidth())
+		rightWidth = math.max(rightWidth, line.right:GetStringWidth())
+	end
+	for i = math.max(count, 1) + 1, #dockLines do
+		dockLines[i].left:Hide()
+		dockLines[i].right:Hide()
+	end
+
+	dockFrame:SetSize(
+		leftWidth + DOCK_COLUMN_GAP + rightWidth + 2 * DOCK_FRAME_PADDING,
+		math.max(count, 1) * DOCK_LINE_HEIGHT + 2 * DOCK_FRAME_PADDING)
+	-- a disabled frame stays grabbable in Edit Mode (so it can be turned back on), just dimmed
+	dockFrame:SetAlpha(enabled and 1 or 0.5)
+	dockFrame:Show()
+end
+
 -- Titan stuff...
 -- don't go any further if Titan isn't loaded
 local IsAddOnLoaded = C_AddOns and C_AddOns.IsAddOnLoaded or IsAddOnLoaded
