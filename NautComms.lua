@@ -54,6 +54,13 @@ local requestVersions = {
 	["WIDE"] = false
 }
 
+-- distribution -> transit -> GetTime() we last queued a response. Pre-recency
+-- clients still rank hop count above age, so one can keep answering our newer
+-- data with its older-but-fewer-hops copy, and we'd answer back, forever; this
+-- caps that exchange to once per cooldown per transport.
+local respondTimes = {}
+local RESPOND_COOLDOWN = 120 -- seconds
+
 function NauticusClassic:CancelRequest(distribution)
 	if requests[distribution] then
 		self:CancelTimer(requests[distribution], true)
@@ -821,7 +828,21 @@ function NauticusClassic:ReceiveMessage_known(version, transports, hash, distrib
 			if set then
 				self:SetKnownCycle(transit, since, boots, swaps)
 			end
-			requestLists[distribution][transit] = respond
+			local inCooldown = false
+			if respond then
+				respondTimes[distribution] = respondTimes[distribution] or {}
+				local now, last = GetTime(), respondTimes[distribution][transit]
+				if last and now - last < RESPOND_COOLDOWN then
+					inCooldown = true
+				else
+					respondTimes[distribution][transit] = now
+				end
+			end
+			-- in cooldown, leave any still-pending response alone rather than
+			-- clearing it: it may be the answer to an earlier, different sender
+			if not inCooldown then
+				requestLists[distribution][transit] = respond
+			end
 		end
 	end
 
@@ -849,12 +870,26 @@ function NauticusClassic:IsBetter(transit, since, boots, swaps)
 		if ourSince == nil then
 			return true -- set, no response
 		elseif 0 <= since then
+			-- recency first: a cycle-start anchor from a later sighting beats any
+			-- hop/boot count. Ranking hops first meant a relayed fresh copy could
+			-- never replace a stale copy holding as few or fewer hops, so a player
+			-- logging in with old data stayed wrong until the next live sighting.
+			-- whole cycles, positive = theirs is newer
+			local ageDiff = math.floor((ourSince - since) / self.rtts[transit] + .5)
+
+			if 0 < ageDiff then
+				return true -- set, no response
+			elseif 0 > ageDiff then
+				return false, true -- no set, respond
+			end
+
+			-- same cycle: fall back to whichever copy is likely more precise
 			if boots < ourBoots then
 				return true -- set, no response
 			elseif boots > ourBoots then
 				return false, true -- no set, respond
 			else
-				-- swap difference; positive = better, less than -2 = worse, 0, -1, -2 = depends!
+				-- swap difference; positive = better, less than -2 = worse
 				local swapDiff = ourSwaps - swaps
 
 				if 0 < swapDiff then -- (swaps < ourSwaps)
@@ -862,23 +897,7 @@ function NauticusClassic:IsBetter(transit, since, boots, swaps)
 				elseif -2 > swapDiff then -- (swaps > ourSwaps+2); imagine data is being transmitted
 					return false, true -- no set, respond
 				else
-					-- age difference; positive = better, negative = worse
-					local ageDiff = math.floor((ourSince - since) / self.rtts[transit] + .5)
-					local SET, RESPOND = true, true
-
-					--  0 = maybe better for us but response pointless
-					-- -1 = ignore/pointless
-					-- -2 = worse for us but respond if better time
-					if  0 ~= swapDiff then SET = false; end
-					if -2 ~= swapDiff then RESPOND = nil; end
-
-					if 0 < ageDiff then -- (age < ourAge)
-						return SET -- set, no response
-					elseif 0 > ageDiff then -- (age > ourAge)
-						return false, RESPOND -- no set, respond
-					else
-						return false -- no set, no response
-					end
+					return false -- no set, no response
 				end
 			end
 		end
