@@ -28,6 +28,9 @@ local MAX_FORMATTED_TIME = 600
 local ICON_DEFAULT_SIZE = 18
 local MINI_ICON_SIZE_FOREVER_PRESETS = { small = 1, medium = 1.5, large = 2 } -- see iconminisizeforever below
 local ARRIVAL_SOUND_DISTANCE = 20.0 -- game yards; matches the platform-proximity threshold used elsewhere
+-- wider than ARRIVAL_SOUND_DISTANCE: the countdown is for someone walking up to
+-- the dock, not standing on the exact recorded boarding point
+local DOCK_FRAME_DISTANCE = 40.0
 
 NauticusClassic = LibStub("AceAddon-3.0"):NewAddon("NauticusClassic", "AceEvent-3.0", "AceComm-3.0", "AceTimer-3.0")
 local NauticusClassic = NauticusClassic
@@ -272,6 +275,10 @@ local defaults = {
 		iconFramerate = 30,
 		showMiniIcons = true,
 		showWorldIcons = true,
+		dockFrame = {
+			enabled = true,
+			point = "TOP", relPoint = "TOP", x = 0, y = -160,
+		},
 		minimap = {
 			hide = false,
 		},
@@ -459,6 +466,18 @@ local _options = {
 			NauticusClassic.db.profile.arrivalDing = val
 		end,
 	},
+	dockframe = {
+		type = 'toggle',
+		name = L["Dock countdown"],
+		desc = L["Show a countdown to arrival when you're standing near a dock. Move it with Edit Mode."],
+		order = 330,
+		get = function()
+			return NauticusClassic.db.profile.dockFrame.enabled
+		end,
+		set = function(info, val)
+			NauticusClassic:SetDockFrameEnabled(val)
+		end,
+	},
 	minibutton = {
 		type = 'toggle',
 		name = L["Mini-Map button"],
@@ -510,6 +529,7 @@ local options = { type = "group", args = {
 			autoselect = _options.autoselect,
 			alarm = _options.alarm,
 			arrivalding = _options.arrivalding,
+			dockframe = _options.dockframe,
 			broadcastchannel = _options.broadcastchannel,
 			header2 = {
 				type = 'header',
@@ -551,6 +571,7 @@ local optionsSlash = { type = 'group', name = "NauticusClassic", args = {
 	[ L["autoselect"] ] = _options.autoselect,
 	[ L["alarm"] ] = _options.alarm,
 	[ L["arrivalding"] ] = _options.arrivalding,
+	[ L["dockframe"] ] = _options.dockframe,
 	[ L["channel"] ] = _options.broadcastchannel,
 } }
 NauticusClassic.optionsSlash = optionsSlash
@@ -637,6 +658,9 @@ function NauticusClassic:OnEnable()
 	self:ScheduleRepeatingTimer("Clock_OnUpdate", 1) -- every second (clock tick)
 	onUpdateTimer = self:ScheduleRepeatingTimer("CheckTriggers_OnUpdate", 0.8) -- every 4/5th of a second
 	self:ScheduleRepeatingTimer("CheckArrivals_OnUpdate", 1) -- every second, dings when a nearby transport docks
+	self:InitDockFrame()
+	-- half-second, so the displayed whole seconds don't visibly skip against a 1s timer's drift
+	self:ScheduleRepeatingTimer("DockFrame_OnUpdate", 0.5)
 	--self:ScheduleRepeatingTimer("UpdateChannel", 60)
 
 	--local frameEvent = CreateFrame('Frame')
@@ -1132,6 +1156,59 @@ function NauticusClassic:CheckArrivals_OnUpdate()
 	local ok, err = pcall(self.CheckArrivals_OnUpdate_Unsafe, self)
 	if not ok then
 		self:DebugMessage("CheckArrivals_OnUpdate error: "..tostring(err))
+	end
+end
+
+-- every platform of a faction-relevant transport in the player's current zone
+-- within DOCK_FRAME_DISTANCE, nearest first, one per transport; time is nil
+-- while that transport's cycle is unknown
+function NauticusClassic:GetNearbyDockTimes()
+	local results = {}
+	if self:InDungeon() then return results; end
+	if not self.currentZoneTransports or self.currentZoneTransports.virtual then return results; end
+
+	local px, py, instanceID = HBD:GetPlayerWorldPosition()
+	if not px then return results; end
+
+	local playerFaction = UnitFactionGroup("player")
+	for transit in pairs(self.currentZoneTransports) do
+		local faction = transports[transit] and transports[transit].faction
+		if faction and ((not self.db.profile.factionSpecific) or faction == playerFaction or faction == "Neutral") then
+			local best
+			for _, data in pairs(self.platforms[transit]) do
+				local tx, ty = PointWorldCoords(transit, data.index, instanceID)
+				local pdist = tx and ty and HBD:GetWorldDistance(instanceID, px, py, tx, ty)
+				if pdist and DOCK_FRAME_DISTANCE > pdist and (not best or pdist < best.dist) then
+					best = { transit = transit, index = data.index, dist = pdist }
+				end
+			end
+
+			if best then
+				if self:HasKnownCycle(transit) then
+					local liveData = self.liveData[transit]
+					if best.index == liveData.index then
+						best.docked = true
+						best.time = self:GetCycleByIndex(transit, best.index) - liveData.cycle
+					else
+						local t = self:GetCycleByIndex(transit, best.index-1) - liveData.cycle
+						if 0 > t then t = t + self.rtts[transit]; end
+						best.time = t
+					end
+				end
+				table.insert(results, best)
+			end
+		end
+	end
+
+	table.sort(results, function(a, b) return a.dist < b.dist end)
+	return results
+end
+
+-- see Clock_OnUpdate: guards against one bad tick permanently killing this repeating timer
+function NauticusClassic:DockFrame_OnUpdate()
+	local ok, err = pcall(self.UpdateDockFrame, self)
+	if not ok then
+		self:DebugMessage("DockFrame_OnUpdate error: "..tostring(err))
 	end
 end
 
