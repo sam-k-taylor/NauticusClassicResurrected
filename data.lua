@@ -100,7 +100,7 @@ forever_only = true,
 -- rawInstance below and the packedData[12] comment for how that side of
 -- the route is stored differently as a result.
 vessel_name = L["The Skycutter"], -- TODO: "Skycutter" is the vessel TYPE (per the Windshapers Dockmaster's announcement, "The Skycutter bound for Mulgore"), not necessarily this specific boat's proper name -- no official name confirmed yet, placeholder until one turns up, same situation as [11]'s original "Unnamed Vessel"
-ship_type = "Zeppelin", -- flies through the sky between floating rock platforms, not a boat on water (screenshot 2026-09-21)
+ship_type = "SkycutterHorde", -- flies through the sky between floating rock platforms, not a boat on water (screenshot 2026-09-21)
 name = L["Zephras Isle"]..ARROW..L["Mulgore"],
 short_name = L["ZI"]..ARROW..L["Mul"],
 faction = "Horde",
@@ -120,7 +120,7 @@ forever_only = true,
 -- "Alterac Mountains" being a real classic zone name suggests it's
 -- probably on the normal composite map, unlike Zephras Isle.
 vessel_name = L["Unnamed Vessel"], -- "skycutter" is confirmed to be the vessel TYPE (both this and [12] are called that by their dockmasters), not a proper name -- deliberately NOT reusing "The Skycutter" as a display name here since it isn't unique to this route
-ship_type = "Zeppelin", -- same vessel type as [12] -- "traveling between planes of existence" per Arcanist Laurain's flavor line, not a boat on water
+ship_type = "SkycutterAlliance", -- same vessel type as [12] -- "traveling between planes of existence" per Arcanist Laurain's flavor line, not a boat on water
 name = L["Zephras Isle"]..ARROW..L["Dalaran City"],
 short_name = L["ZI"]..ARROW..L["Dal"],
 faction = "Alliance",
@@ -137,7 +137,7 @@ forever_only = true,
 -- [12]/[13]) -- standard /nautrecord + manual plat/trig marks needed.
 -- Both dock wait times independently confirmed via stopwatch: 60s each.
 vessel_name = L["Unnamed Vessel"], -- no name confirmed yet
-ship_type = "Boat", -- best guess from "Port" naming at both ends (water-based), unlike [12]/[13]'s Zeppelin-type vessels -- not yet visually confirmed
+ship_type = "Boat", -- best guess from "Port" naming at both ends (water-based), unlike the skycutters of [12]/[13] -- not yet visually confirmed
 name = L["Riverglades"]..ARROW..L["Tanaris"],
 short_name = L["Riv"]..ARROW..L["Tan"],
 faction = "Neutral",
